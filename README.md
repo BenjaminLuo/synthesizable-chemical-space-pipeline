@@ -1,100 +1,101 @@
-# CSC2541 Project — Expanding Synthesizable Chemical Space
+# Expanding Synthesizable Chemical Space
 
-A multi-stage computational drug discovery pipeline:
+A multi-stage computational drug discovery pipeline that generates seed molecules with PrexSyn, expands them using four molecular modification backends (CReM, mmpdb, JT-VAE, and Lib-INVENT), and evaluates synthesizability and drug-likeness with AiZynthFinder.
 
-**Generation (PrexSyn)** → **Modification (Lib-INVENT, CReM)** → **Evaluation (AiZynthFinder, Scoring)**
+Built for UofT `CSC2541H` (Machine Learning for Drug Discovery).
 
----
+![Pipeline Information Flow](docs/milestone_one/assets/info-flow-diagram.jpg)
 
-### Git LFS Setup
+## Overview
 
-This repository uses **Git Large File Storage (LFS)** to manage large binary model files (`*.model`, `*.empty`). Without LFS configured, cloning will give you small pointer files instead of the actual model weights.
+Generative models can propose novel molecules, but many outputs are difficult to synthesize or drift away from target properties. This pipeline tests whether post-hoc molecular modification expands the set of synthesizable, property-conserving candidates around PrexSyn seeds better than repeated sampling alone. We benchmark two rule-based methods (CReM fragment substitution and mmpdb matched molecular pairs) and two learned methods (JT-VAE latent-space perturbation and Lib-INVENT scaffold decoration) across 1,000 property specifications.
 
-**Why LFS?**
-Lib-INVENT ships pre-trained model files (~90 MB each). Storing large binaries directly in git bloats history and slows clones. LFS stores the content on a separate server and keeps only lightweight pointers in the repository.
+## Benchmark Results
 
-**Install Git LFS** (one-time, per machine):
+Overall comparison across 1,000 property specifications (passing filters: AiZynthFinder depth 3 synthesizability, ECFP4 Tanimoto >= 0.30, and physicochemical desirability >= 0.50):
+
+| Method | Approach | Hit Rate (%) | Expansion Factor | Substructural Conservation | Physicochemical Conservation | QED | Diversity |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline (PrexSyn) | Repeated sampling | 3.5 | 1.50 | 0.656 | 0.780 | 0.623 | 0.875 |
+| **CReM** | Rule-based fragment substitution | **5.7** | **6.94** | 0.577 | 0.681 | 0.682 | 0.859 |
+| **JT-VAE** | Continuous latent space | 5.1 | 5.89 | 0.499 | 0.836 | **0.706** | 0.846 |
+| **mmpdb** | Matched molecular pairs | 4.1 | 4.65 | 0.651 | 0.717 | 0.648 | 0.860 |
+| **Lib-INVENT** | Learned scaffold decoration | 0.3 | 1.09 | 0.559 | **0.858** | 0.636 | 0.771 |
+
+<details>
+<summary>Synthesizability Depth Sensitivity (AiZynthFinder Depths 1, 3, 6)</summary>
+
+| Method | Depth 1 Hit Rate (%) | Depth 3 Hit Rate (%) | Depth 6 Hit Rate (%) | Change (1 to 3) |
+| :--- | :---: | :---: | :---: | :---: |
+| Baseline (PrexSyn) | 1.9 | 3.5 | 3.9 | +1.6 pp (+85%) |
+| CReM | 2.2 | 5.7 | 6.4 | +3.6 pp (+166%) |
+| mmpdb | 1.5 | 4.1 | 4.7 | +2.6 pp (+179%) |
+| JT-VAE | 1.7 | 5.1 | 5.7 | +3.4 pp (+198%) |
+| Lib-INVENT | 0.3 | 0.3 | 0.4 | +0.1 pp (+31%) |
+
+Full LaTeX result tables and interactive HTML comparisons are in `docs/milestone_two/sections/results-tables.tex`, `docs/method_comparison.html`, and `docs/visualization.html`.
+
+</details>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Property Spec] --> B[Generation<br/>PrexSyn]
+    B --> C[Modification<br/>CReM / mmpdb / JT-VAE / Lib-INVENT]
+    C --> D[Evaluation<br/>AiZynthFinder + QED / Tanimoto]
+```
+
+## Tech Stack
+
+- **Generation & Evaluation:** Python 3.11, PrexSyn (Docker API), AiZynthFinder, RDKit
+- **Modification Backends:** CReM, `mmpdb`, JT-VAE (Python 3.10 isolated env + vendored `mol_opt` submodule), Lib-INVENT (Python 3.7 env)
+- **Environments & Tooling:** Conda, Docker, Git LFS, Jupyter
+
+## Getting Started
+
+### 1. Clone the Repository
+
+Because each backend requires its own Python version, environments are isolated under `envs/`. JT-VAE also uses a git submodule (`mol_opt`), and Lib-INVENT weights are tracked via Git LFS.
 
 ```bash
-# macOS
-brew install git-lfs
-
-# Ubuntu / Debian
-sudo apt install git-lfs
-
-# Conda
-conda install -c conda-forge git-lfs
+# Standard clone with submodules (skip LFS smudge if you do not need the 90MB Lib-INVENT weights)
+GIT_LFS_SKIP_SMUDGE=1 git clone --recurse-submodules https://github.com/BenjaminLuo/synthesizable-chemical-space-pipeline.git
+cd synthesizable-chemical-space-pipeline
 ```
 
-**After cloning**, run:
-
-```bash
-git lfs install   # register LFS hooks in this repo
-git lfs pull      # download actual model files (replaces pointer files)
-```
-
----
-
-### Repository Layout
-
-```
-src/
-  generation/          # PrexSyn generative model & Docker API
-  modifications/
-    ml_based/          # Lib-INVENT and JT-VAE modification backends
-    rule_based/        # CReM (implemented), mmpdb (planned)
-  evaluation/          # AiZynthFinder retrosynthesis, QED/Tanimoto scoring
-  utils/               # Shared preprocessing and featurization utilities
-envs/                  # Conda environment specs (env_prexsyn.yml, env_libinvent.yml)
-scripts/               # Setup and utility scripts
-data/                  # Downloaded databases (e.g., CReM fragment DB)
-notebooks/             # Exploratory notebooks
-docs/                  # Project documentation
-```
-
-### Modification Modules
-
-| Tool | Type | Status | Environment |
-|------|------|--------|-------------|
-| Lib-INVENT | ML-based (encoder-decoder RNN) | Implemented | `libinvent_env` (Python 3.7) |
-| CReM | Rule-based (fragment substitution) | Implemented | `prexsyn_env` (Python 3.11) |
-| mmpdb | Rule-based (matched molecular pairs) | Implemented | `prexsyn_env` (Python 3.11) |
-| JT-VAE | ML-based (junction tree VAE) | Integrated via isolated wrapper | dedicated `.venv-jtvae` or separate conda env |
-
-**mmpdb** will complement CReM by providing property-directed transforms derived from matched molecular pair (MMP) analysis. Where CReM substitutes fragments based on structural context, mmpdb encodes activity cliffs and property changes observed across compound series — making it well-suited for guided optimization toward a target property profile.
-
-**JT-VAE** (Junction Tree Variational Autoencoder) will provide latent-space perturbation as an alternative to discrete fragment operations. By encoding molecules into a continuous latent space structured around junction trees, it enables smooth interpolation between molecular scaffolds — complementary to the rule-based and RL-based approaches already in the pipeline.
-
-### Environments
-
-| Tool | Environment | Python |
-|------|-------------|--------|
-| PrexSyn, AiZynthFinder, CReM, mmpdb | `prexsyn_env` (`envs/env_prexsyn.yml`) | 3.11 |
-| Lib-INVENT | `libinvent_env` (`envs/env_libinvent.yml`) | 3.7 |
-| JT-VAE | dedicated isolated env (`scripts/setup_jt_vae_env.sh`) | 3.10 recommended |
-
-### JT-VAE Checkout Notes
-
-JT-VAE uses the vendored `mol_opt` git submodule under
-`src/modifications/ml_based/jt_vae/vendor/mol_opt/`.
-
-Clone with submodules:
-
-```bash
-git clone --recurse-submodules git@github.com:Acmaro/CSC2541-Project.git
-```
-
-If you already cloned the repository without submodules:
+If you already cloned without submodules:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-The JT-VAE checkpoint is fetched through that submodule, not through Git
-LFS. The default checkpoint path is:
+### 2. Set Up Conda Environments
 
-```bash
-src/modifications/ml_based/jt_vae/vendor/mol_opt/main/jt_vae/fast_molvae/vae_model/model.iter-25000
+| Module | Environment | Python | Setup |
+| :--- | :--- | :---: | :--- |
+| PrexSyn, AiZynthFinder, CReM, mmpdb | `prexsyn_env` | 3.11 | `conda env create -f envs/env_prexsyn.yml` |
+| Lib-INVENT | `libinvent_env` | 3.7 | `conda env create -f envs/env_libinvent.yml` |
+| JT-VAE | `.venv-jtvae` | 3.10 | `bash scripts/setup_jt_vae_env.sh` |
+
+See `src/modifications/README.md` for full backend usage, checkpoint paths, and pipeline execution commands.
+
+## Project Structure
+
+```text
+.
+├── src/
+│   ├── generation/       # PrexSyn generative model and Docker API
+│   ├── modifications/    # CReM, mmpdb, JT-VAE, and Lib-INVENT backends
+│   ├── evaluation/       # AiZynthFinder retrosynthesis, QED and Tanimoto scoring
+│   └── utils/            # Shared preprocessing and featurization utilities
+├── envs/                 # Conda environment specs
+├── scripts/              # Setup and helper scripts
+├── notebooks/            # Exploratory and scoring notebooks
+├── data/                 # Fragment databases and intermediate artifacts
+└── docs/                 # Milestone write-ups, figures, and HTML visualizations
 ```
 
-See `src/modifications/README.md` for full modification pipeline usage and implementation details.
+## License
+
+Licensed under the [MIT License](LICENSE).
